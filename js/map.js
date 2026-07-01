@@ -94,6 +94,104 @@ function initDashboardMap() {
       document.getElementById('aoi-area').innerText = 'Selected Area: 0 km²';
     }
   });
+
+  const radios = document.querySelectorAll('input[name="aoi_mode"]');
+  const fileInput = document.getElementById('geojson-upload');
+
+  if (radios.length > 0 && fileInput) {
+    radios.forEach(radio => {
+      radio.addEventListener('change', (e) => {
+        if (e.target.value === 'upload') {
+          fileInput.style.display = 'block';
+          map.removeControl(drawControl);
+        } else {
+          fileInput.style.display = 'none';
+          map.addControl(drawControl);
+        }
+      });
+    });
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const isZip = file.name.toLowerCase().endsWith('.zip');
+
+      const processGeoJSON = (geojson) => {
+        // Validation check
+        if (!geojson || !geojson.type || !['FeatureCollection', 'Feature', 'Polygon', 'MultiPolygon'].includes(geojson.type)) {
+          throw new Error("Invalid format. File must contain valid GeoJSON geometries.");
+        }
+        
+        drawnItems.clearLayers();
+        
+        const layer = L.geoJSON(geojson);
+        layer.eachLayer(l => drawnItems.addLayer(l));
+        map.fitBounds(drawnItems.getBounds());
+        
+        const geojsonData = drawnItems.toGeoJSON();
+        sessionStorage.setItem('aoi_geojson', JSON.stringify(geojsonData));
+        sessionStorage.removeItem('hotspots_data');
+        sessionStorage.removeItem('sim_data');
+        
+        try {
+          const center = turf.center(geojsonData);
+          const lon = center.geometry.coordinates[0];
+          const lat = center.geometry.coordinates[1];
+          
+          document.getElementById('aoi-area').innerText = 'Fetching location name...';
+          fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`)
+            .then(response => response.json())
+            .then(data => {
+              let areaName = 'Unknown Area';
+              if (data && data.address) {
+                areaName = data.address.city || data.address.town || data.address.village || data.address.county || data.address.state || 'Selected Area';
+              }
+              sessionStorage.setItem('aoi_name', areaName);
+              document.getElementById('aoi-area').innerText = `Selected Area: ${areaName}`;
+            })
+            .catch(() => {
+              sessionStorage.setItem('aoi_name', 'Uploaded Region');
+              document.getElementById('aoi-area').innerText = 'Selected Area: Uploaded Region';
+            });
+        } catch (err) {
+          sessionStorage.setItem('aoi_name', 'Uploaded Region');
+          document.getElementById('aoi-area').innerText = 'Selected Area: Uploaded Region';
+        }
+      };
+
+      if (isZip) {
+        // Read as ArrayBuffer for shpjs
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          shp(event.target.result).then(function(geojson) {
+            try {
+              processGeoJSON(geojson);
+            } catch (err) {
+              alert(err.message);
+            }
+          }).catch(function(err) {
+            alert("Error parsing Shapefile. Ensure it is a valid .zip containing .shp, .shx, and .dbf files.");
+            console.error(err);
+          });
+        };
+        reader.readAsArrayBuffer(file);
+      } else {
+        // Read as Text for GeoJSON
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          try {
+            const geojson = JSON.parse(event.target.result);
+            processGeoJSON(geojson);
+          } catch (err) {
+            alert("Invalid GeoJSON file structure.");
+            console.error(err);
+          }
+        };
+        reader.readAsText(file);
+      }
+    });
+  }
 }
 
 // Initialize map on the Results page
