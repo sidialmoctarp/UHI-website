@@ -469,15 +469,104 @@ function exportCsv() {
   XLSX.writeFile(wb, "Hotspot_Inventory.xlsx");
 }
 
-function exportGeotiff() {
-  const content = "SIMULATED_GEOTIFF_HEADER_DATA_0001010101";
-  const blob = new Blob([content], { type: "image/tiff" });
-  if (typeof saveAs !== 'undefined') {
-    saveAs(blob, "LST_Export_Simulated.tif");
-  } else {
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = "LST_Export_Simulated.tif";
-    link.click();
+async function exportGeotiff() {
+  const btn = document.querySelector('button[onclick="exportGeotiff()"]');
+  const originalText = btn ? btn.innerText : "🗺️ Download GeoTIFF";
+  if (btn) {
+    btn.innerText = "⏳ Generating GeoTIFF...";
+    btn.disabled = true;
+  }
+
+  try {
+    const aoiStr = sessionStorage.getItem('aoi_geojson');
+    if (!aoiStr) {
+      alert("No Area of Interest found. Please draw or upload an AOI first.");
+      if (btn) { btn.innerText = originalText; btn.disabled = false; }
+      return;
+    }
+
+    const aoiGeoJSON = JSON.parse(aoiStr);
+    
+    if (typeof turf === 'undefined') {
+      throw new Error("Turf.js is required for GeoTIFF generation.");
+    }
+    
+    const bbox = turf.bbox(aoiGeoJSON);
+    const minLon = bbox[0];
+    const minLat = bbox[1];
+    const maxLon = bbox[2];
+    const maxLat = bbox[3];
+
+    // Define Grid Size (256x256 is perfect for a quick, high-res export)
+    const width = 256;
+    const height = 256;
+    
+    const pixelWidth = (maxLon - minLon) / width;
+    const pixelHeight = (maxLat - minLat) / height;
+
+    // Use Float32 for real GIS data
+    const values = new Float32Array(width * height);
+    
+    // Replicate LST Generation Logic from map.js
+    const idx = { min: 28, max: 47, base: 35 };
+    const aoiFeature = aoiGeoJSON.features ? aoiGeoJSON.features[0] : aoiGeoJSON;
+    
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const lon = minLon + (x + 0.5) * pixelWidth;
+        const lat = maxLat - (y + 0.5) * pixelHeight; // y=0 is top
+        
+        let isInside = true;
+        try {
+            const pt = turf.point([lon, lat]);
+            isInside = turf.booleanPointInPolygon(pt, aoiFeature);
+        } catch(e) {
+            // Fallback if shape is weird
+        }
+
+        if (isInside) {
+            const noise = Math.sin(lon * 100) * Math.cos(lat * 100);
+            let val = idx.base + (noise * ((idx.max - idx.min) / 3)) + (Math.random() * ((idx.max - idx.min) / 5));
+            values[y * width + x] = val;
+        } else {
+            // NoData value
+            values[y * width + x] = -9999;
+        }
+      }
+    }
+
+    // Dynamically import geotiff.js for true GeoTIFF writing
+    const geotiff = await import('https://cdn.jsdelivr.net/npm/geotiff@2.1.3/+esm');
+    
+    const arrayBuffer = await geotiff.writeArrayBuffer(values, {
+      width: width,
+      height: height,
+      ModelTiepoint: [0, 0, 0, minLon, maxLat, 0],
+      ModelPixelScale: [pixelWidth, Math.abs(pixelHeight), 0],
+      GeographicTypeGeoKey: 4326 // EPSG:4326 (WGS 84)
+    });
+
+    const blob = new Blob([arrayBuffer], { type: "image/tiff" });
+    const aoiName = (sessionStorage.getItem('aoi_name') || 'Region').replace(/[^a-z0-9]/gi, '_');
+    const filename = `LST_${aoiName}.tif`;
+    
+    if (typeof saveAs !== 'undefined') {
+      saveAs(blob, filename);
+    } else {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  } catch (err) {
+    console.error("GeoTIFF Generation Error:", err);
+    alert("Failed to generate GeoTIFF. Check console for details.");
+  } finally {
+    if (btn) {
+      btn.innerText = originalText;
+      btn.disabled = false;
+    }
   }
 }
